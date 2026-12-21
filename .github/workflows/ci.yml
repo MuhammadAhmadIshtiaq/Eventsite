@@ -20,7 +20,7 @@ jobs:
 
       - name: Backend tests
         working-directory: backend
-        run: npm test
+        run: npm install && npm test
 
       - name: Build Docker images
         run: |
@@ -43,3 +43,4 @@ jobs:
           format: table
           severity: HIGH,CRITICAL
           exit-code: '0'
+
