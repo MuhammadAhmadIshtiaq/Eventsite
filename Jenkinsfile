@@ -28,7 +28,7 @@ pipeline {
         stage('2. Backend Tests') {
             steps {
                 dir('backend') {
-                    sh 'node -v && npm -v && npm test'
+                    sh 'node -v && npm -v && npm install && npm test'
                 }
             }
         }

@@ -1,0 +1,32 @@
+---
+# Ansible = Configuration Management (Amazon Linux 2023)
+# Terraform creates the server. Ansible configures the server.
+# Run:  cd ansible && ansible-playbook playbook.yml
+# Proof screenshot: PLAY RECAP with failed=0
+
+- name: Configure Eventsite DevOps server
+  hosts: eventsite
+  become: true
+  tasks:
+    - name: Install basic tools
+      ansible.builtin.dnf:
+        name: [git]
+        state: present
+
+    - name: Check Docker version
+      ansible.builtin.command: docker --version
+      register: docker_version
+      changed_when: false
+
+    - name: Show Docker version
+      ansible.builtin.debug:
+        msg: "{{ docker_version.stdout }}"
+
+    - name: Show project files
+      ansible.builtin.command: ls -la /home/ec2-user/Eventsite
+      register: project_files
+      changed_when: false
+
+    - name: Print project files
+      ansible.builtin.debug:
+        var: project_files.stdout_lines
