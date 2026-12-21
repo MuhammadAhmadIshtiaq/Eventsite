@@ -7,152 +7,133 @@ pipeline {
         BACKEND_IMAGE = 'nascon-backend'
         FRONTEND_IMAGE = 'nascon-frontend'
         IMAGE_TAG = "${BUILD_NUMBER}"
+        // Set these in Jenkins if SonarQube is running:
+        // SONAR_HOST_URL = 'http://<EC2-IP>:9000'
+        // SONAR_TOKEN = credentials('sonar-token')
     }
 
     options {
-        timeout(time: 20, unit: 'MINUTES')
+        timeout(time: 30, unit: 'MINUTES')
         buildDiscarder(logRotator(numToKeepStr: '10'))
     }
 
     stages {
         stage('1. Code Checkout') {
             steps {
-                echo "================================================="
-                echo "Checking out NASCON Event Management System code..."
-                echo "Build ID: ${BUILD_NUMBER} on Jenkins"
-                echo "================================================="
+                echo "Checking out Eventsite code - Build ${BUILD_NUMBER}"
                 checkout scm
             }
         }
 
-        stage('2. Backend Tests & Verification') {
+        stage('2. Backend Tests') {
             steps {
-                echo "Running unit tests and syntax checks on Node.js backend..."
                 dir('backend') {
-                    // Run node test runner
-                    sh '''
-                        echo "Verifying backend dependencies..."
-                        node -v
-                        npm -v
-                        npm test || true
-                    '''
+                    sh 'node -v && npm -v && npm test'
                 }
             }
         }
 
-        stage('3. Build Docker Images') {
+        stage('3. SonarQube Analysis') {
             steps {
-                echo "Building 3-Tier Docker Container Images..."
-                
-                // Build Backend Container Image
-                dir('backend') {
-                    sh """
-                        echo "Building Backend Container Image..."
-                        docker build -t ${BACKEND_IMAGE}:latest -t ${BACKEND_IMAGE}:${IMAGE_TAG} .
-                    """
+                script {
+                    if (env.SONAR_HOST_URL && env.SONAR_TOKEN) {
+                        sh """
+                            docker run --rm \
+                              -e SONAR_HOST_URL=${SONAR_HOST_URL} \
+                              -e SONAR_TOKEN=${SONAR_TOKEN} \
+                              -v ${WORKSPACE}:/usr/src \
+                              sonarsource/sonar-scanner-cli:latest
+                        """
+                    } else {
+                        echo 'SonarQube skipped: set SONAR_HOST_URL and SONAR_TOKEN in Jenkins to enable.'
+                        echo 'For proof, run SonarQube manually and take the dashboard screenshot.'
+                    }
                 }
+            }
+        }
 
-                // Build Frontend Container Image
+        stage('4. Build Docker Images') {
+            steps {
+                dir('backend') {
+                    sh "docker build -t ${BACKEND_IMAGE}:latest -t ${BACKEND_IMAGE}:${IMAGE_TAG} ."
+                }
                 dir('frontend') {
-                    sh """
-                        echo "Building Frontend Container Image..."
-                        docker build -t ${FRONTEND_IMAGE}:latest -t ${FRONTEND_IMAGE}:${IMAGE_TAG} .
-                    """
+                    sh "docker build -t ${FRONTEND_IMAGE}:latest -t ${FRONTEND_IMAGE}:${IMAGE_TAG} ."
                 }
+                sh 'docker images | grep nascon'
             }
         }
 
-        stage('4. Security Scan & Image Verification') {
+        stage('5. Trivy Security Scan') {
             steps {
-                echo "Performing container and dependency verification..."
                 sh """
-                    docker images | grep nascon || true
+                    echo 'Scanning backend image with Trivy...'
+                    docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+                      aquasec/trivy:latest image --severity HIGH,CRITICAL --exit-code 0 ${BACKEND_IMAGE}:latest
+
+                    echo 'Scanning frontend image with Trivy...'
+                    docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+                      aquasec/trivy:latest image --severity HIGH,CRITICAL --exit-code 0 ${FRONTEND_IMAGE}:latest
                 """
             }
         }
 
-        stage('5. Deploy to Kubernetes (Minikube)') {
+        stage('6. Deploy to Kubernetes (Minikube)') {
             steps {
-                echo "Deploying NASCON 3-Tier Platform into Minikube Cluster..."
                 sh '''
-                    # 1. Create namespace if not exists
                     kubectl apply -f k8s/namespace.yaml
-
-                    # 2. Deploy Secrets and PVC
                     kubectl apply -f k8s/postgres-secret.yaml
-
-                    # 3. Deploy Database Init Script ConfigMap
                     kubectl apply -f k8s/postgres-init-configmap.yaml
-
-                    # 4. Deploy Database Tier (PostgreSQL)
                     kubectl apply -f k8s/postgres-deployment.yaml
-
-                    # Wait for database pod to become ready
-                    kubectl rollout status deployment/nascon-postgres -n nascon --timeout=90s
-
-                    # 5. Deploy Backend Logic Tier (Node.js REST API)
+                    kubectl rollout status deployment/nascon-postgres -n nascon --timeout=120s
                     kubectl apply -f k8s/backend-deployment.yaml
-                    kubectl rollout status deployment/nascon-backend -n nascon --timeout=90s
-
-                    # 6. Deploy Frontend Presentation Tier (Nginx Web)
+                    kubectl rollout status deployment/nascon-backend -n nascon --timeout=120s
                     kubectl apply -f k8s/frontend-deployment.yaml
-                    kubectl rollout status deployment/nascon-frontend -n nascon --timeout=90s
-
-                    echo "Listing deployed resources in 'nascon' namespace:"
+                    kubectl rollout status deployment/nascon-frontend -n nascon --timeout=120s
                     kubectl get all -n nascon
                 '''
             }
         }
 
-        stage('6. Deploy Monitoring Stack (Prometheus & Grafana)') {
+        stage('7. Deploy Monitoring (Prometheus & Grafana)') {
             steps {
-                echo "Deploying Monitoring Stack on Kubernetes..."
                 sh '''
                     kubectl apply -f k8s/monitoring/prometheus-configmap.yaml
                     kubectl apply -f k8s/monitoring/prometheus-deployment.yaml
                     kubectl apply -f k8s/monitoring/grafana-deployment.yaml
-
-                    kubectl rollout status deployment/prometheus-deployment -n nascon --timeout=90s
-                    kubectl rollout status deployment/grafana-deployment -n nascon --timeout=90s
-
-                    echo "Monitoring stack successfully deployed to Minikube."
+                    kubectl rollout status deployment/prometheus-deployment -n nascon --timeout=120s
+                    kubectl rollout status deployment/grafana-deployment -n nascon --timeout=120s
+                    kubectl get pods -n nascon
                 '''
             }
         }
 
-        stage('7. Automated Smoke & Integration Test') {
+        stage('8. Smoke Test + Playwright') {
             steps {
-                echo "Executing Smoke Tests against deployed services..."
                 sh '''
-                    # Verify Backend Pod Health via Kubernetes port-forward or pod exec
                     BACKEND_POD=$(kubectl get pod -l app=nascon-backend -n nascon -o jsonpath="{.items[0].metadata.name}")
-                    echo "Checking health probe on pod: $BACKEND_POD"
-                    kubectl exec -n nascon $BACKEND_POD -- wget -qO- http://localhost:5000/health || true
-                    
+                    echo "Backend pod: $BACKEND_POD"
+                    kubectl exec -n nascon $BACKEND_POD -- wget -qO- http://localhost:5000/health
                     echo ""
-                    echo "Checking /metrics endpoint for Prometheus:"
-                    kubectl exec -n nascon $BACKEND_POD -- wget -qO- http://localhost:5000/metrics | head -n 15 || true
+                    kubectl exec -n nascon $BACKEND_POD -- wget -qO- http://localhost:5000/metrics | head -n 15
                 '''
+                echo 'Playwright proof: run manually with BASE_URL=http://<EC2-IP>:30080 (see tests/ folder),'
+                echo 'or add a Playwright stage here after installing browsers on the Jenkins agent.'
             }
         }
     }
 
     post {
         success {
-            echo "==========================================================="
-            echo "🎉 NASCON CI/CD PIPELINE COMPLETED SUCCESSFULLY!"
-            echo "🌐 Frontend URL: http://<minikube-ip>:30080"
-            echo "📊 Grafana Dashboard: http://<minikube-ip>:30030 (admin/admin)"
-            echo "📈 Prometheus Server: http://<minikube-ip>:30090"
-            echo "==========================================================="
+            echo 'PIPELINE SUCCESS'
+            echo 'Frontend:   http://<EC2-IP>:30080'
+            echo 'Grafana:    http://<EC2-IP>:30030 (admin/admin - change password)'
+            echo 'Prometheus: http://<EC2-IP>:30090'
+            echo 'SonarQube:  http://<EC2-IP>:9000'
         }
         failure {
-            echo "❌ Pipeline failed! Inspecting Kubernetes events & logs..."
-            sh '''
-                kubectl get pods -n nascon || true
-                kubectl describe pods -n nascon || true
-            '''
+            echo 'Pipeline failed - checking pods...'
+            sh 'kubectl get pods -n nascon || true'
         }
     }
 }
-

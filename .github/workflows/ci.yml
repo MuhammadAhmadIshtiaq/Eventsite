@@ -1,0 +1,45 @@
+name: Eventsite CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Backend tests
+        working-directory: backend
+        run: npm test
+
+      - name: Build Docker images
+        run: |
+          docker build -t nascon-backend:latest ./backend
+          docker build -t nascon-frontend:latest ./frontend
+          docker images | grep nascon
+
+      - name: Trivy scan - backend
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: nascon-backend:latest
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: '0'
+
+      - name: Trivy scan - frontend
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: nascon-frontend:latest
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: '0'

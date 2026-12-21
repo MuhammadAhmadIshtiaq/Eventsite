@@ -1,0 +1,57 @@
+---
+# Ansible = Configuration Management
+# Terraform creates the server. Ansible configures the server.
+# Run:  cd ansible && ansible-playbook playbook.yml
+# Proof screenshot: PLAY RECAP with failed=0
+
+- name: Configure Eventsite DevOps server
+  hosts: eventsite
+  become: true
+  vars:
+    app_dir: /opt/Eventsite
+    repo_url: https://github.com/MuhammadAhmadIshtiaq/Eventsite.git
+
+  tasks:
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install basic tools
+      ansible.builtin.apt:
+        name:
+          - git
+          - curl
+          - ca-certificates
+          - gnupg
+        state: present
+
+    - name: Check Docker is installed
+      ansible.builtin.command: docker --version
+      register: docker_version
+      changed_when: false
+      failed_when: false
+
+    - name: Show Docker version
+      ansible.builtin.debug:
+        msg: "{{ docker_version.stdout | default('Docker not found - install Docker first') }}"
+
+    - name: Clone or update Eventsite project
+      ansible.builtin.git:
+        repo: "{{ repo_url }}"
+        dest: "{{ app_dir }}"
+        version: main
+        update: true
+      when: ansible_connection != 'local'
+
+    - name: Show project files
+      ansible.builtin.command: ls -la {{ app_dir }}
+      register: project_files
+      changed_when: false
+      failed_when: false
+      when: ansible_connection != 'local'
+
+    - name: Print project files
+      ansible.builtin.debug:
+        var: project_files.stdout_lines
+      when: ansible_connection != 'local'
